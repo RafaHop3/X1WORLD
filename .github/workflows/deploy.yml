@@ -1,0 +1,60 @@
+name: CI/CD — X1WORLD Backend
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-check:
+    name: Lint & Import Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Lint with ruff
+        run: ruff check backend/
+
+      - name: Check imports compile
+        run: |
+          python -c "
+          import importlib, sys
+          # Minimal env so settings can init without real secrets
+          import os
+          os.environ.setdefault('SECRET_KEY', 'test-secret-key-minimum-64-chars-aaaabbbbccccddddeeeeffffgggg')
+          os.environ.setdefault('SUPABASE_URL', 'https://test.supabase.co')
+          os.environ.setdefault('SUPABASE_ANON_KEY', 'test')
+          os.environ.setdefault('SUPABASE_SERVICE_ROLE_KEY', 'test')
+          os.environ.setdefault('DATABASE_URL', 'postgresql+asyncpg://test:test@localhost:6543/test')
+          import backend.config
+          import backend.auth.schemas
+          import backend.auth.security
+          import backend.security.nonce
+          import backend.security.rate_limiter
+          print('All imports OK')
+          "
+
+  deploy:
+    name: Deploy to Render
+    needs: lint-and-check
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: Trigger Render Deploy Hook
+        run: |
+          curl -s -o /dev/null -w "%{http_code}" \
+            -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
