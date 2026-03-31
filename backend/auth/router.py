@@ -44,6 +44,20 @@ def _clear_refresh_cookie(response: Response) -> None:
     response.delete_cookie(key=REFRESH_COOKIE, path="/auth/refresh")
 
 
+def _persist_refresh_token(db, jti: str, user_id: str) -> None:
+    """
+    Persiste um registro de refresh token no banco para rastreamento de invalidação.
+    Centraliza a lógica duplicada entre register, login e refresh.
+    """
+    db.table("refresh_tokens").insert({
+        "jti": jti,
+        "user_id": user_id,
+        "expires_at": (
+            datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+        ).isoformat(),
+    }).execute()
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # REGISTER
 # ──────────────────────────────────────────────────────────────────────────────
@@ -71,18 +85,20 @@ async def register(body: RegisterRequest, response: Response):
         "created_at": datetime.now(timezone.utc).isoformat(),
     }).execute()
 
+    # Create initial meta-game profile
+    db.table("profiles").insert({
+        "user_id": user_id,
+        "username": body.username,
+        "xp": 0,
+        "level": 1,
+        "wins": 0,
+        "losses": 0,
+    }).execute()
+
     access_token, _ = create_access_token(user_id, body.username)
     refresh_token, refresh_jti = create_refresh_token(user_id, body.username)
     _set_refresh_cookie(response, refresh_token)
-
-    # Persist refresh token record for invalidation tracking
-    db.table("refresh_tokens").insert({
-        "jti": refresh_jti,
-        "user_id": user_id,
-        "expires_at": (
-            datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-        ).isoformat(),
-    }).execute()
+    _persist_refresh_token(db, refresh_jti, user_id)
 
     return TokenResponse(
         access_token=access_token,
@@ -108,15 +124,7 @@ async def login(body: LoginRequest, response: Response):
     access_token, _ = create_access_token(user["id"], user["username"])
     refresh_token, refresh_jti = create_refresh_token(user["id"], user["username"])
     _set_refresh_cookie(response, refresh_token)
-
-    # Persist new refresh token
-    db.table("refresh_tokens").insert({
-        "jti": refresh_jti,
-        "user_id": user["id"],
-        "expires_at": (
-            datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-        ).isoformat(),
-    }).execute()
+    _persist_refresh_token(db, refresh_jti, user["id"])
 
     return TokenResponse(
         access_token=access_token,
@@ -159,14 +167,7 @@ async def refresh(request: Request, response: Response):
     new_access, _ = create_access_token(user_id, username)
     new_refresh, new_jti = create_refresh_token(user_id, username)
     _set_refresh_cookie(response, new_refresh)
-
-    db.table("refresh_tokens").insert({
-        "jti": new_jti,
-        "user_id": user_id,
-        "expires_at": (
-            datetime.now(timezone.utc) + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-        ).isoformat(),
-    }).execute()
+    _persist_refresh_token(db, new_jti, user_id)
 
     return TokenResponse(
         access_token=new_access,

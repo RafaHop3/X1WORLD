@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "public": false,
+  "framework": "vite",
+  "rootDirectory": "frontend",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "env": {
+    "VITE_API_URL": "https://x1world-backend.onrender.com"
+  }
+}

@@ -11,7 +11,7 @@ Security:
 - Signaling data is NOT logged to prevent data leakage.
 """
 import json
-from typing import Dict, Optional, Literal
+from typing import Dict, Optional, Literal, Set
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from pydantic import BaseModel, Field
@@ -30,10 +30,10 @@ class SignalMessage(BaseModel):
     proof: str | None = Field(default=None, max_length=512)  # desync proof hash
 
 
-# room_id -> {player1_id: ws, player2_id: ws}
+# room_id -> {user_id: ws}
 signal_rooms: Dict[str, Dict[str, WebSocket]] = {}
 # room_id -> set of user_ids that reported desync
-desync_reports: Dict[str, set] = {}
+desync_reports: Dict[str, Set[str]] = {}
 
 
 @router.websocket("/signal/{room_id}")

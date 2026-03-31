@@ -7,7 +7,8 @@ Security layers applied per message:
   2. Pydantic validates the payload schema strictly (Anti-Injection)
   3. Nonce checked for Anti-Replay on critical actions
 """
-import uuid
+import logging
+import traceback
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -16,7 +17,11 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.ws.manager import ws_manager
 from backend.security.nonce import nonce_store
+from backend.game.engine import engine
+from backend.matchmaking.router import resolve_match
+from backend.database.client import get_supabase
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["websocket-game"])
 
 
@@ -85,6 +90,30 @@ async def game_ws(
         exclude=websocket,
     )
 
+    # If room is full, start the game
+    logger.info("[WS] Player %s joined room %s (size=%d)", username, room_id, ws_manager.room_size(room_id))
+    if ws_manager.room_size(room_id) == 2:
+        # ws_manager.rooms contém um Set[WebSocket]; converter para lista para indexar
+        players = [ws_manager.get_user(ws) for ws in list(ws_manager.rooms.get(room_id, set()))]
+        if len(players) == 2 and players[0] and players[1]:
+            try:
+                # Buscar o tipo de jogo no banco para saber qual driver usar
+                db = get_supabase()
+                match_res = db.table("matches").select("match_type").eq("room_id", room_id).execute()
+                game_id = match_res.data[0]["match_type"] if match_res.data else "combat"
+                
+                state = engine.init_game(room_id, game_id, players[0], players[1])
+                if not state:
+                    raise Exception(f"Game driver '{game_id}' failed to initialize")
+
+                logger.info("[WS] Game '%s' initialized for room %s", game_id, room_id)
+                await ws_manager.broadcast(room_id, {
+                    "event": "game_started",
+                    "state": state.model_dump(),
+                })
+            except Exception:
+                logger.exception("[WS] Failed to initialize game for room %s", room_id)
+
     try:
         while True:
             raw = await websocket.receive_json()
@@ -116,11 +145,26 @@ async def game_ws(
                 continue
 
             # ── Broadcast validated action to room ────────────────────────
-            await ws_manager.broadcast(room_id, {
-                "event": "game_action",
-                "from": username,
-                "action": action.model_dump(exclude_none=True),
-            })
+            success, err_code, events = engine.process_action(
+                room_id=room_id,
+                user_id=user["sub"],
+                action_type=action.action_type,
+                action_data=action.model_dump(exclude_none=True),
+            )
+
+            if not success:
+                await ws_manager.send_personal(websocket, {
+                    "event": "error",
+                    "code": err_code,
+                })
+                continue
+
+            # Broadcast the authoritative events
+            for evt in events:
+                await ws_manager.broadcast(room_id, evt)
+                if evt.get("event") == "match_finished":
+                    await resolve_match(room_id, evt.get("winner_id"))
+                    engine.remove_game(room_id)
 
     except WebSocketDisconnect:
         ws_manager.disconnect(websocket, room_id)
