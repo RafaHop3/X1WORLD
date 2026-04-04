@@ -1,86 +1,48 @@
-"""
-X1WORLD — Auth Security Utilities
-JWT creation/verification + password hashing via bcrypt.
-Access Token: 15 min | Refresh Token: 7 days (stored as HttpOnly cookie).
-"""
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+import types
 import uuid
+
+# -- bcrypt 4.x removed __about__; passlib 1.7.4 still reads it. Patch early. --
+import bcrypt as _bcrypt_mod
+if not hasattr(_bcrypt_mod, "__about__"):
+        _bcrypt_mod.__about__ = types.SimpleNamespace(__version__=_bcrypt_mod.__version__)
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 
 from backend.config import settings
 
+# --- Password Hashing ---
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+        return pwd_context.verify(plain_password, hashed_password)
 
-# ─── Password Helpers ─────────────────────────────────────────────────────────
+def get_password_hash(password: str) -> str:
+        return pwd_context.hash(password)
 
-def hash_password(plain: str) -> str:
-    return pwd_context.hash(plain)
+# --- JWT Tokens ---
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+        to_encode = data.copy()
+        if expires_delta:
+                    expire = datetime.now(timezone.utc) + expires_delta
+else:
+        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
+        to_encode.update({"exp": expire})
+        encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.ALGORITHM)
+        return encoded_jwt
 
+def create_refresh_token(data: dict):
+        expire = datetime.now(timezone.utc) + timedelta(days=7)
+        to_encode = data.copy()
+        to_encode.update({"exp": expire, "type": "refresh"})
+        encoded_jwt = jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.ALGORITHM)
+        return encoded_jwt
 
-def verify_password(plain: str, hashed: str) -> bool:
-    return pwd_context.verify(plain, hashed)
-
-
-# ─── Token Helpers ────────────────────────────────────────────────────────────
-
-def create_access_token(user_id: str, username: str) -> tuple[str, str]:
-    """
-    Returns (token, jti).
-    Short-lived (ACCESS_TOKEN_EXPIRE_MINUTES). Used in Authorization header.
-    """
-    jti = str(uuid.uuid4())
-    now = datetime.now(timezone.utc)
-    expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-
-    payload = {
-        "sub": user_id,
-        "username": username,
-        "iat": int(now.timestamp()),
-        "exp": int(expire.timestamp()),
-        "jti": jti,
-        "type": "access",
-    }
-    token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-    return token, jti
-
-
-def create_refresh_token(user_id: str, username: str) -> tuple[str, str]:
-    """
-    Returns (token, jti).
-    Long-lived (REFRESH_TOKEN_EXPIRE_DAYS). Stored in HttpOnly cookie.
-    Each use generates a NEW token and invalidates the old one (rotation).
-    """
-    jti = str(uuid.uuid4())
-    now = datetime.now(timezone.utc)
-    expire = now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-
-    payload = {
-        "sub": user_id,
-        "username": username,
-        "iat": int(now.timestamp()),
-        "exp": int(expire.timestamp()),
-        "jti": jti,
-        "type": "refresh",
-    }
-    token = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-    return token, jti
-
-
-def decode_token(token: str, expected_type: str = "access") -> dict:
-    """
-    Decodes and validates a JWT. Raises JWTError on failure.
-    Also checks the 'type' claim to prevent using refresh tokens as access tokens.
-    """
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-    except JWTError as exc:
-        raise JWTError(f"Invalid token: {exc}") from exc
-
-    if payload.get("type") != expected_type:
-        raise JWTError(f"Expected token type '{expected_type}', got '{payload.get('type')}'.")
-
-    return payload
+def decode_token(token: str) -> Optional[dict]:
+        try:
+                    payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.ALGORITHM])
+                    return payload
+except JWTError:
+        return None
