@@ -23,7 +23,7 @@ export default function Login() {
     try {
       const res = await apiClient.post('/auth/login', { email, password });
       setToken(res.data.access_token);
-      navigate('/');
+      navigate('/dashboard');
     } catch (err: any) {
       if (err.response?.data?.detail) {
         setError(err.response.data.detail);
